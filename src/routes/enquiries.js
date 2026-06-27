@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { query } from '../db/pool.js';
 import { asyncH, requireAuth, requireAdmin } from '../middleware/index.js';
-import { notifySalesTeam } from '../services/notifications.js';
+import { notifySalesTeam, sendEnquiryAck } from '../services/notifications.js';
 
 const router = Router();
 
@@ -19,7 +19,9 @@ router.post('/', asyncH(async (req, res) => {
     { kind, name: name || null, company: company || null, email: email || null, phone: phone || null,
       payload: JSON.stringify(payload || {}) });
 
+  // Notify sales internally + acknowledge the enquirer by email
   await notifySalesTeam({ kind, name, company, email, phone, payload });
+  if (email) await sendEnquiryAck({ name, email, kind });
 
   res.status(201).json({ id: result.insertId, message: 'Enquiry received. Our team will follow up shortly.' });
 }));

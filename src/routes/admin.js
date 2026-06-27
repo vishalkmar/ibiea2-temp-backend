@@ -1,7 +1,10 @@
+import path from 'node:path';
 import { Router } from 'express';
 import { query, queryOne } from '../db/pool.js';
 import { asyncH, requireAuth, requireRole } from '../middleware/index.js';
 import { hashPassword } from '../utils/auth.js';
+import { upload, UPLOAD_DIR } from '../config/uploads.js';
+import { storeUpload, deleteStored } from '../services/storage.js';
 
 const router = Router();
 
@@ -398,6 +401,130 @@ router.patch('/users/:id/status', superOnly, asyncH(async (req, res) => {
   if (!['active', 'suspended'].includes(status)) return res.status(400).json({ error: 'Invalid status' });
   await query('UPDATE users SET status = :status WHERE id = :id', { status, id: req.params.id });
   res.json({ id: req.params.id, status });
+}));
+
+// ---- Exhibitor packages (plans) CRUD (ops/super) ----
+function slugId(name) {
+  return (name || 'item').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) + '-' + Math.random().toString(36).slice(2, 6);
+}
+// features may arrive as array or newline/comma string
+function normFeatures(f) {
+  if (Array.isArray(f)) return f.filter(Boolean);
+  if (typeof f === 'string') return f.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
+  return [];
+}
+
+router.get('/packages', opsOrSuper, asyncH(async (req, res) => {
+  const rows = await query('SELECT * FROM exhibitor_packages ORDER BY popular DESC, name');
+  res.json(rows);
+}));
+router.post('/packages', opsOrSuper, asyncH(async (req, res) => {
+  const { name, features, popular, themed } = req.body;
+  if (!name) return res.status(400).json({ error: 'Name is required' });
+  const id = slugId(name);
+  await query(
+    `INSERT INTO exhibitor_packages (id, name, features, popular, themed) VALUES (:id,:name,:features,:popular,:themed)`,
+    { id, name, features: JSON.stringify(normFeatures(features)), popular: popular ? 1 : 0, themed: themed ? 1 : 0 });
+  res.status(201).json({ id, message: 'Package created' });
+}));
+router.patch('/packages/:id', opsOrSuper, asyncH(async (req, res) => {
+  const { name, features, popular, themed } = req.body;
+  await query(
+    `UPDATE exhibitor_packages SET name = COALESCE(:name, name),
+       features = :features, popular = :popular, themed = :themed WHERE id = :id`,
+    { name: name ?? null, features: JSON.stringify(normFeatures(features)), popular: popular ? 1 : 0, themed: themed ? 1 : 0, id: req.params.id });
+  res.json({ id: req.params.id, message: 'Package updated' });
+}));
+router.delete('/packages/:id', opsOrSuper, asyncH(async (req, res) => {
+  await query('DELETE FROM exhibitor_packages WHERE id = :id', { id: req.params.id });
+  res.json({ id: req.params.id, message: 'Package removed' });
+}));
+
+// ---- Sponsor tiers (plans) CRUD (ops/super) ----
+router.get('/tiers', opsOrSuper, asyncH(async (req, res) => {
+  const rows = await query('SELECT * FROM sponsor_tiers ORDER BY sort_order, name');
+  res.json(rows);
+}));
+router.post('/tiers', opsOrSuper, asyncH(async (req, res) => {
+  const { name, scope, sort_order } = req.body;
+  if (!name) return res.status(400).json({ error: 'Name is required' });
+  const id = slugId(name);
+  await query(
+    `INSERT INTO sponsor_tiers (id, name, scope, sort_order) VALUES (:id,:name,:scope,:so)`,
+    { id, name, scope: scope || null, so: Number(sort_order) || 0 });
+  res.status(201).json({ id, message: 'Tier created' });
+}));
+router.patch('/tiers/:id', opsOrSuper, asyncH(async (req, res) => {
+  const { name, scope, sort_order } = req.body;
+  await query(
+    `UPDATE sponsor_tiers SET name = COALESCE(:name, name), scope = :scope, sort_order = :so WHERE id = :id`,
+    { name: name ?? null, scope: scope ?? null, so: sort_order === undefined ? 0 : Number(sort_order), id: req.params.id });
+  res.json({ id: req.params.id, message: 'Tier updated' });
+}));
+router.delete('/tiers/:id', opsOrSuper, asyncH(async (req, res) => {
+  await query('DELETE FROM sponsor_tiers WHERE id = :id', { id: req.params.id });
+  res.json({ id: req.params.id, message: 'Tier removed' });
+}));
+
+// ---- Tax invoice upload for an exhibitor (finance/super) ----
+router.post('/exhibitors/:id/invoice', financeOrSuper, upload.single('file'), asyncH(async (req, res) => {
+  const ex = await queryOne('SELECT * FROM exhibitors WHERE id = :id', { id: req.params.id });
+  if (!ex) return res.status(404).json({ error: 'Exhibitor not found' });
+  if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+  // Remove a previous invoice if present
+  if (ex.invoice_public_id || ex.invoice_filename) {
+    await deleteStored({ publicId: ex.invoice_public_id, localPath: ex.invoice_filename ? path.join(UPLOAD_DIR, ex.invoice_filename) : null });
+  }
+  const stored = await storeUpload(req.file, 'invoices');
+  await query(
+    `UPDATE exhibitors SET invoice_url = :url, invoice_public_id = :pid, invoice_name = :name, invoice_filename = :fn WHERE id = :id`,
+    { url: stored.url, pid: stored.publicId, name: req.file.originalname,
+      fn: stored.provider === 'local' ? req.file.filename : null, id: req.params.id });
+  res.status(201).json({ message: 'Invoice uploaded' });
+}));
+
+router.delete('/exhibitors/:id/invoice', financeOrSuper, asyncH(async (req, res) => {
+  const ex = await queryOne('SELECT * FROM exhibitors WHERE id = :id', { id: req.params.id });
+  if (ex) {
+    await deleteStored({ publicId: ex.invoice_public_id, localPath: ex.invoice_filename ? path.join(UPLOAD_DIR, ex.invoice_filename) : null });
+    await query('UPDATE exhibitors SET invoice_url=NULL, invoice_public_id=NULL, invoice_name=NULL, invoice_filename=NULL WHERE id = :id', { id: req.params.id });
+  }
+  res.json({ message: 'Invoice removed' });
+}));
+
+// ---- Sponsor branding deliverables management (ops/super) ----
+router.get('/sponsors/:id/deliverables', opsOrSuper, asyncH(async (req, res) => {
+  const rows = await query('SELECT id, label, status, proof_url FROM sponsor_deliverables WHERE sponsor_id = :id ORDER BY id', { id: req.params.id });
+  res.json(rows);
+}));
+router.post('/sponsors/:id/deliverables', opsOrSuper, asyncH(async (req, res) => {
+  const { label, status } = req.body;
+  if (!label) return res.status(400).json({ error: 'Label is required' });
+  const r = await query(
+    `INSERT INTO sponsor_deliverables (sponsor_id, label, status) VALUES (:sid, :label, :status)`,
+    { sid: req.params.id, label, status: status || 'pending' });
+  res.status(201).json({ id: r.insertId, message: 'Deliverable added' });
+}));
+router.patch('/deliverables/:id', opsOrSuper, asyncH(async (req, res) => {
+  const { label, status } = req.body;
+  await query(
+    `UPDATE sponsor_deliverables SET label = COALESCE(:label, label), status = COALESCE(:status, status) WHERE id = :id`,
+    { label: label ?? null, status: status ?? null, id: req.params.id });
+  res.json({ id: req.params.id, message: 'Deliverable updated' });
+}));
+router.post('/deliverables/:id/proof', opsOrSuper, upload.single('file'), asyncH(async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+  const d = await queryOne('SELECT * FROM sponsor_deliverables WHERE id = :id', { id: req.params.id });
+  if (!d) return res.status(404).json({ error: 'Deliverable not found' });
+  if (d.proof_public_id) await deleteStored({ publicId: d.proof_public_id });
+  const stored = await storeUpload(req.file, 'deliverables');
+  await query('UPDATE sponsor_deliverables SET proof_url = :url, proof_public_id = :pid, status = :status WHERE id = :id',
+    { url: stored.url, pid: stored.publicId, status: 'delivered', id: req.params.id });
+  res.status(201).json({ message: 'Proof uploaded' });
+}));
+router.delete('/deliverables/:id', opsOrSuper, asyncH(async (req, res) => {
+  await query('DELETE FROM sponsor_deliverables WHERE id = :id', { id: req.params.id });
+  res.json({ id: req.params.id, message: 'Deliverable removed' });
 }));
 
 export default router;

@@ -27,13 +27,14 @@ router.post('/', asyncH(async (req, res) => {
     });
 
   // Fire confirmation (email + WhatsApp) — stubbed until Phase 5
-  await sendRegistrationConfirmation({ name, email, phone, reg_code, reg_type });
+  // Email-only confirmation (WhatsApp removed)
+  await sendRegistrationConfirmation({ name, email, reg_code, reg_type });
 
   res.status(201).json({
     id: result.insertId,
     reg_code,
     qrPayload: reg_code,          // frontend encodes this into the QR ticket
-    message: 'Registration confirmed. A QR ticket has been sent to your email and WhatsApp.',
+    message: 'Registration confirmed. A QR ticket has been sent to your email.',
   });
 }));
 

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { query } from '../db/pool.js';
+import { query, queryOne } from '../db/pool.js';
 import { asyncH } from '../middleware/index.js';
 import { sendNominationAck } from '../services/notifications.js';
 
@@ -20,7 +20,8 @@ router.post('/nominations', asyncH(async (req, res) => {
       attachments: attachments ? JSON.stringify(attachments) : null,
     });
 
-  await sendNominationAck({ nominee, email, category_id });
+  const cat = await queryOne('SELECT name FROM award_categories WHERE id = :id', { id: category_id });
+  await sendNominationAck({ nominee, email, category: cat?.name || category_id });
 
   res.status(201).json({ id: result.insertId, message: 'Nomination submitted. A confirmation email is on its way.' });
 }));

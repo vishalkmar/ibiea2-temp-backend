@@ -47,6 +47,13 @@ export const config = {
     apiKey: process.env.SMS_API_KEY || '',
     get configured() { return Boolean(this.apiUrl && this.apiKey); },
   },
+  cloudinary: {
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME || '',
+    apiKey: process.env.CLOUDINARY_API_KEY || '',
+    apiSecret: process.env.CLOUDINARY_API_SECRET || '',
+    folder: process.env.CLOUDINARY_FOLDER || 'ibiea',
+    get configured() { return Boolean(this.cloudName && this.apiKey && this.apiSecret); },
+  },
 };
 
 export function assertConfig() {
@@ -62,7 +69,6 @@ export function assertConfig() {
   const status = (label, ok) => `   ${ok ? '✅' : '⬜'} ${label}`;
   console.log('   Integration status:');
   console.log(status(`Cashfree (${config.cashfree.mode})`, config.cashfree.configured));
-  console.log(status('WhatsApp Business API', config.whatsapp.configured));
   console.log(status('Email / SMTP', config.smtp.configured));
-  console.log(status('SMS / OTP provider', config.sms.configured));
+  console.log(status('Cloudinary (uploads)', config.cloudinary.configured));
 }

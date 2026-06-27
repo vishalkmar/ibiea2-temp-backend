@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { query, queryOne } from '../db/pool.js';
 import { asyncH, requireAuth, requireRole } from '../middleware/index.js';
 import { upload, UPLOAD_DIR } from '../config/uploads.js';
+import { storeUpload, deleteStored } from '../services/storage.js';
 
 const router = Router();
 const onlyExhibitor = requireRole('exhibitor');
@@ -218,7 +219,7 @@ router.delete('/passes/:id', asyncH(async (req, res) => {
 router.get('/documents', asyncH(async (req, res) => {
   const ex = await myExhibitor(req.user.id);
   if (!ex) return res.json([]);
-  const rows = await query('SELECT id, label, original_name, mime, size_bytes, uploaded_at FROM documents WHERE exhibitor_id = :eid ORDER BY uploaded_at DESC', { eid: ex.id });
+  const rows = await query('SELECT id, label, original_name, mime, size_bytes, url, provider, uploaded_at FROM documents WHERE exhibitor_id = :eid ORDER BY uploaded_at DESC', { eid: ex.id });
   res.json(rows);
 }));
 
@@ -226,11 +227,15 @@ router.post('/documents', upload.single('file'), asyncH(async (req, res) => {
   const ex = await myExhibitor(req.user.id);
   if (!ex) return res.status(400).json({ error: 'No exhibitor profile' });
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+
+  // Cloudinary if configured, else local disk
+  const stored = await storeUpload(req.file, 'documents');
   const r = await query(
-    `INSERT INTO documents (exhibitor_id, label, filename, original_name, mime, size_bytes)
-     VALUES (:eid, :label, :filename, :original, :mime, :size)`,
+    `INSERT INTO documents (exhibitor_id, label, filename, original_name, mime, size_bytes, url, public_id, provider)
+     VALUES (:eid, :label, :filename, :original, :mime, :size, :url, :pid, :provider)`,
     { eid: ex.id, label: req.body.label || req.file.originalname, filename: req.file.filename,
-      original: req.file.originalname, mime: req.file.mimetype, size: req.file.size });
+      original: req.file.originalname, mime: req.file.mimetype, size: req.file.size,
+      url: stored.url, pid: stored.publicId, provider: stored.provider });
   res.status(201).json({ id: r.insertId, message: 'Document uploaded' });
 }));
 
@@ -239,6 +244,7 @@ router.get('/documents/:id/download', asyncH(async (req, res) => {
   if (!ex) return res.status(404).json({ error: 'Not found' });
   const doc = await queryOne('SELECT * FROM documents WHERE id = :id AND exhibitor_id = :eid', { id: req.params.id, eid: ex.id });
   if (!doc) return res.status(404).json({ error: 'Document not found' });
+  if (doc.url) return res.redirect(doc.url); // Cloudinary-hosted
   const fp = path.join(UPLOAD_DIR, doc.filename);
   if (!fs.existsSync(fp)) return res.status(404).json({ error: 'File missing on server' });
   res.download(fp, doc.original_name || doc.filename);
@@ -249,8 +255,7 @@ router.delete('/documents/:id', asyncH(async (req, res) => {
   if (!ex) return res.status(400).json({ error: 'No exhibitor profile' });
   const doc = await queryOne('SELECT * FROM documents WHERE id = :id AND exhibitor_id = :eid', { id: req.params.id, eid: ex.id });
   if (doc) {
-    const fp = path.join(UPLOAD_DIR, doc.filename);
-    if (fs.existsSync(fp)) fs.unlinkSync(fp);
+    await deleteStored({ publicId: doc.public_id, localPath: doc.filename ? path.join(UPLOAD_DIR, doc.filename) : null });
     await query('DELETE FROM documents WHERE id = :id', { id: doc.id });
   }
   res.json({ id: req.params.id, message: 'Document deleted' });

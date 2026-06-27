@@ -1,27 +1,69 @@
-// Notification service — Email + WhatsApp.
-// Phase 5 wiring point: integrate a transactional email provider (SMTP/API)
-// and the WhatsApp Business API here. For now these log to console so the
-// rest of the app works end-to-end without external credentials.
+// Notification service — EMAIL ONLY (WhatsApp confirmation removed per requirement).
+// Uses nodemailer with SMTP when configured; otherwise logs to console (dev).
 
-function log(channel, to, subject) {
-  console.log(`📨 [${channel}] → ${to || 'n/a'} : ${subject}`);
+import nodemailer from 'nodemailer';
+import { config } from '../config/env.js';
+import {
+  registrationEmail, nominationEmail, enquiryAckEmail, salesNotifyEmail, paymentReceiptEmail,
+} from './emailTemplates.js';
+
+let transporter = null;
+function getTransporter() {
+  if (transporter) return transporter;
+  if (!config.smtp.configured) return null;
+  transporter = nodemailer.createTransport({
+    host: config.smtp.host,
+    port: config.smtp.port,
+    secure: config.smtp.port === 465,
+    auth: { user: config.smtp.user, pass: config.smtp.pass },
+  });
+  return transporter;
 }
 
-export async function sendRegistrationConfirmation({ name, email, phone, reg_code, reg_type }) {
-  // TODO Phase 5: render branded email + WhatsApp template with QR ticket
-  log('EMAIL', email, `IBIEA 2026 ${reg_type} ticket ${reg_code} for ${name}`);
-  if (phone) log('WHATSAPP', phone, `Your IBIEA 2026 ticket: ${reg_code}`);
+// Core sender — real email if SMTP set, else console log.
+async function sendMail(to, subject, html) {
+  const tx = getTransporter();
+  if (!tx) {
+    console.log(`📧 [EMAIL → ${to || 'n/a'}] ${subject}  (SMTP not configured — logged only)`);
+    return { logged: true };
+  }
+  try {
+    await tx.sendMail({ from: config.smtp.from, to, subject, html });
+    console.log(`📧 sent → ${to}: ${subject}`);
+    return { sent: true };
+  } catch (err) {
+    console.error(`📧 send failed → ${to}: ${err.message}`);
+    return { error: err.message };
+  }
 }
 
-export async function sendNominationAck({ nominee, email, category_id }) {
-  log('EMAIL', email, `Nomination received for ${nominee} (${category_id})`);
+// ---- Public API (email only) ----
+export async function sendRegistrationConfirmation({ name, email, reg_code, reg_type }) {
+  if (!email) return;
+  const { subject, html } = registrationEmail({ name, reg_type, reg_code });
+  return sendMail(email, subject, html);
 }
 
-export async function notifySalesTeam({ kind, name, company, email }) {
-  // Routes quote/proposal/callback enquiries to the sales/ops team (no public pricing)
-  log('EMAIL', 'sales@ibiea.com', `New ${kind} enquiry from ${name || company || email}`);
+export async function sendNominationAck({ nominee, email, category }) {
+  if (!email) return;
+  const { subject, html } = nominationEmail({ nominee, category });
+  return sendMail(email, subject, html);
+}
+
+export async function sendEnquiryAck({ name, email, kind }) {
+  if (!email) return;
+  const { subject, html } = enquiryAckEmail({ name, kind });
+  return sendMail(email, subject, html);
+}
+
+export async function notifySalesTeam({ kind, name, company, email, phone }) {
+  // Internal notification to the sales/ops inbox.
+  const { subject, html } = salesNotifyEmail({ kind, name, company, email, phone });
+  return sendMail(config.smtp.from?.match(/<(.+)>/)?.[1] || config.smtp.user || 'sales@ibiea.com', subject, html);
 }
 
 export async function sendPaymentReceipt({ email, ref, amount, currency }) {
-  log('EMAIL', email, `Payment receipt ${ref} — ${amount} ${currency}`);
+  if (!email) return;
+  const { subject, html } = paymentReceiptEmail({ ref, amount, currency });
+  return sendMail(email, subject, html);
 }
